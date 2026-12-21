@@ -66,8 +66,9 @@ _dotfiles_ssh_hosts() {
 }
 complete -F _dotfiles_ssh_hosts ssh scp sftp 2>/dev/null
 
-# Wire git branch completion to short git aliases if git completion is loaded
+# Register Git aliases explicitly when Git completion is loaded.
 if declare -F __git_complete >/dev/null 2>&1; then
+    __git_complete g __git_main
     __git_complete gco _git_checkout
     __git_complete gp _git_push
     __git_complete gpl _git_pull

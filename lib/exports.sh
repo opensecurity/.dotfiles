@@ -60,8 +60,8 @@ shopt -s no_empty_cmd_completion 2>/dev/null
 # Automatically expand variables in directory completion (e.g. $HOME/doc<tab>).
 shopt -s direxpand 2>/dev/null
 
-# Inherit completion rules for aliases (e.g. g='git' gets git's tab completions).
-shopt -s progcomp_alias 2>/dev/null
+# Avoid completion retry loops for aliases like cp='cp -i' and sudo='sudo '.
+shopt -u progcomp_alias 2>/dev/null
 
 # Warn before exiting if background jobs are still running.
 shopt -s checkjobs 2>/dev/null
