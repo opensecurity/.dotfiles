@@ -7,7 +7,7 @@
 # --- Constants ---
 SHELL := /bin/bash
 SHELLCHECK := $(shell command -v shellcheck)
-PROJECT_FILES := install.sh uninstall.sh lib/*.sh root/bashrc root/bash_profile
+PROJECT_FILES := install.sh uninstall.sh lib/*.sh root/bashrc root/bash_profile tests/*.sh
 
 # --- Targets ---
 
@@ -19,7 +19,7 @@ help:
 	@echo "Usage: make [target]"
 	@echo ""
 	@echo "Targets:"
-	@echo "  test        - Verify shell script syntax."
+	@echo "  test        - Check syntax and run regression tests."
 	@echo "  lint        - Statically analyze shell scripts with shellcheck."
 	@echo "  install     - Run the installation script."
 	@echo "  uninstall   - Run the uninstallation script."
@@ -27,8 +27,8 @@ help:
 
 test:
 	@echo "Checking syntax of shell scripts..."
-	@bash -n install.sh uninstall.sh lib/*.sh root/bashrc root/bash_profile
-	@echo "All shell scripts passed syntax checks."
+	@for file in $(PROJECT_FILES); do bash -n "$$file" || exit 1; done
+	@bash tests/regression.sh
 
 lint:
 ifndef SHELLCHECK

@@ -3,7 +3,7 @@
 # REGISTRY: install.sh
 #
 # Dotfiles Installer
-# This script is idempotent and transaction-safe.
+# Repeated installations keep the original backups.
 #
 set -o errexit
 set -o nounset
@@ -71,46 +71,60 @@ main() {
 
     _check_dependencies
 
-    # --- Create .hushlogin file to suppress system MOTD ---
-    touch "$HOME/.hushlogin"
-    _log_info "Created ~/.hushlogin to suppress default system MOTD."
-
-
-    # Create backup directory if it doesn't exist.
-    mkdir -p "$C_BACKUP_DIR"
-    _log_info "Backup directory ensured at: $C_BACKUP_DIR"
-
+    # Check every path before replacing anything.
+    local dotfile target_link source_file backup_file state suffix
+    local attempt
     for dotfile in "${C_DOTFILES_TO_LINK[@]}"; do
-        local target_link="$HOME/.$dotfile"
-        local source_file="$C_DOTFILES_DIR/root/$dotfile"
-
-        # Backup existing file only if it's a regular file and not a symlink.
-        if [ -f "$target_link" ] && [ ! -L "$target_link" ]; then
-            local backup_file="$C_BACKUP_DIR/.$dotfile.backup.$C_TIMESTAMP"
-            _log_info "Backing up existing '$target_link' to '$backup_file'..."
-            mv "$target_link" "$backup_file"
-        else
-            if [ ! -e "$target_link" ]; then
-                _log_info "No existing '$target_link' found. Skipping backup."
-            else
-                _log_info "'$target_link' is already a symlink. Skipping backup."
-            fi
+        target_link="$HOME/.$dotfile"
+        if [[ ! -f "$C_DOTFILES_DIR/root/$dotfile" ]]; then
+            _log_error "Missing source file for '$dotfile'."
+            return 1
         fi
-
-        # Remove existing symlink if it points elsewhere.
-        if [ -L "$target_link" ] && [ "$(readlink "$target_link")" != "$source_file" ]; then
-            _log_info "Removing old, incorrect symlink at '$target_link'..."
-            rm "$target_link"
-        fi
-
-        # Create the new symlink.
-        if [ ! -L "$target_link" ]; then
-            _log_info "Creating symlink: '$target_link' -> '$source_file'"
-            ln -s "$source_file" "$target_link"
-        else
-            _log_info "Symlink for '$dotfile' already correct. No action needed."
+        if [[ -e "$target_link" && ! -f "$target_link" && ! -L "$target_link" ]]; then
+            _log_error "Refusing to replace '$target_link'."
+            return 1
         fi
     done
+
+    mkdir -p "$C_BACKUP_DIR"
+
+    for dotfile in "${C_DOTFILES_TO_LINK[@]}"; do
+        target_link="$HOME/.$dotfile"
+        source_file="$C_DOTFILES_DIR/root/$dotfile"
+        if [[ -L "$target_link" && $(readlink "$target_link") == "$source_file" ]]; then
+            continue
+        fi
+
+        # Move the link itself, including relative and dangling symlinks.
+        state="$C_BACKUP_DIR/.$dotfile.active"
+        suffix=""
+        if [[ -e "$target_link" || -L "$target_link" ]]; then
+            suffix="$C_TIMESTAMP"
+            attempt=0
+            backup_file="$C_BACKUP_DIR/.$dotfile.backup.$suffix"
+            while [[ -e "$backup_file" || -L "$backup_file" ]]; do
+                ((++attempt))
+                printf -v suffix '%s.%06d' "$C_TIMESTAMP" "$attempt"
+                backup_file="$C_BACKUP_DIR/.$dotfile.backup.$suffix"
+            done
+            _log_info "Backing up existing '$target_link' to '$backup_file'..."
+            mv "$target_link" "$backup_file"
+        fi
+
+        # An empty record means the path was absent, even if old backups exist.
+        if ! printf '%s\n' "$suffix" > "$state" || ! ln -s "$source_file" "$target_link"; then
+            if [[ -n "$suffix" && ! -e "$target_link" && ! -L "$target_link" ]]; then
+                mv "$backup_file" "$target_link"
+            fi
+            return 1
+        fi
+    done
+
+    # A hard link lets uninstall recognize the exact empty file we created.
+    if [[ ! -e "$HOME/.hushlogin" && ! -L "$HOME/.hushlogin" ]]; then
+        touch "$HOME/.hushlogin"
+        ln -f "$HOME/.hushlogin" "$C_BACKUP_DIR/.hushlogin.created"
+    fi
 
     _log_info "Dotfiles installation complete."
     _log_info "Please restart your shell or run 'source ~/.bash_profile' to apply changes."

@@ -93,6 +93,17 @@ function bak() {
     cp -a "$target" "${target}.bak.${timestamp}" && echo "Backup: ${target}.bak.${timestamp}"
 }
 
+# Keep the listening-sockets shortcut only for a bare invocation.
+if [[ ${DOTFILES_OS:-} == Linux ]] && command -v ss >/dev/null 2>&1; then
+    function ss() {
+        if (( $# == 0 )); then
+            command ss -tunlp
+        else
+            command ss "$@"
+        fi
+    }
+fi
+
 # Identifies the process listening on a specified port.
 function wholisten() {
     if [ -z "${1:-}" ]; then
@@ -263,6 +274,23 @@ function pshidden() {
         echo "No hidden PIDs detected."
     fi
 }
+
+# Pass the endpoint to s_client and only the display options to x509.
+_dotfiles_cert_info() {
+    local endpoint="$1"
+    shift
+    if [[ -z "$endpoint" ]]; then
+        echo "Usage: ${FUNCNAME[1]} <host:port>" >&2
+        return 2
+    fi
+    openssl s_client -connect "$endpoint" </dev/null 2>/dev/null |
+        openssl x509 -noout "$@"
+}
+
+function certdates()  { _dotfiles_cert_info "${1:-}" -dates; }
+function certsubj()   { _dotfiles_cert_info "${1:-}" -subject -issuer; }
+function certsan()    { _dotfiles_cert_info "${1:-}" -ext subjectAltName; }
+function certfinger() { _dotfiles_cert_info "${1:-}" -fingerprint -sha256; }
 
 # Test which TLS protocol versions a server supports.
 # Usage: sslprotos host:port

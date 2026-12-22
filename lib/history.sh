@@ -57,13 +57,16 @@ if [[ "${PROMPT_COMMAND:-}" != *"_dotfiles_history_sync"* ]]; then
     PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }_dotfiles_history_sync"
 fi
 
-# Manual full two-way synchronization: flushes current buffer and re-reads
-# entries appended by all other active sessions without restarting the shell.
+# A full reload picks up interleaved writes that history -n can skip.
 hsync() {
-    history -a
-    history -c
-    history -r
-    printf '\e[32m✓\e[0m History synchronized across all sessions.\n'
+    if [[ -z ${HISTFILE:-} || ( -e "$HISTFILE" && ! -f "$HISTFILE" ) ]]; then
+        echo "hsync: set HISTFILE to a regular history file" >&2
+        return 1
+    fi
+    history -a || return
+    # Check that Bash can read the saved file before clearing this session.
+    (history -r) || return
+    history -c && history -r
 }
 
 # Display top most frequently used commands from your history.
@@ -106,18 +109,32 @@ fi
 # Highlights matching terms in color and displays command index & timestamp.
 #
 # Usage:
-#   hs                      # Show last 30 commands
+#   hs                      # Show last 40 commands
 #   hs docker               # Show commands containing "docker"
 #   hs docker run           # Show commands containing BOTH "docker" AND "run"
 #   hs -n 50 git commit     # Show up to 50 matching commands
 #
+# Filter before highlighting so color codes cannot disrupt later matches.
+_dotfiles_history_filter() {
+    if (( $# == 1 )); then
+        grep -iF -- "$1"
+    else
+        grep -iF -- "$1" | _dotfiles_history_filter "${@:2}"
+    fi
+}
+
 hs() {
     local limit=40
     local terms=()
+    local highlights=()
 
     while [ $# -gt 0 ]; do
         case "$1" in
             -n)
+                if [[ ! ${2:-} =~ ^[0-9]+$ ]]; then
+                    echo "hs: -n requires a non-negative integer" >&2
+                    return 2
+                fi
                 limit="$2"
                 shift 2
                 ;;
@@ -139,6 +156,7 @@ hs() {
                 ;;
             *)
                 terms+=("$1")
+                highlights+=(-e "$1")
                 shift
                 ;;
         esac
@@ -146,17 +164,11 @@ hs() {
 
     if [ ${#terms[@]} -eq 0 ]; then
         history | tail -n "$limit"
-        return 0
+        return
     fi
 
-    # Pipe through grep for each term to perform a logical AND
-    local cmd="history"
-    for term in "${terms[@]}"; do
-        cmd+=" | grep -i --color=always -F -- $(printf '%q' "$term")"
-    done
-    cmd+=" | tail -n $limit"
-
-    eval "$cmd"
+    history | _dotfiles_history_filter "${terms[@]}" | tail -n "$limit" |
+        grep -iF --color=always "${highlights[@]}"
 }
 
 

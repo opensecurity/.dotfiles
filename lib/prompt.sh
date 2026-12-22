@@ -22,8 +22,8 @@ _private_truncate_user() {
 
 # Truncates the hostname to the first 3 and last letter, separated by asterisks.
 _private_truncate_host() {
-    local host_string
-    host_string=$(hostname -s 2>/dev/null || echo "host")
+    local host_string="${HOSTNAME%%.*}"
+    if [[ -z "$host_string" ]]; then host_string=$(hostname -s 2>/dev/null || echo "host"); fi
     if [ "${DOTFILES_PROMPT_PRIVACY:-true}" = "false" ] || [ "${#host_string}" -le 4 ]; then
         echo "$host_string"
         return
@@ -36,10 +36,11 @@ _private_truncate_host() {
 
 # Gets a comprehensive, individually-colorized git status.
 _private_prompt_git_info() {
-    # Guard Clause: Must be inside a git work tree.
-    if ! git rev-parse --is-inside-work-tree &>/dev/null; then
-        return 1
-    fi
+    # rev-parse also succeeds in bare repositories and inside .git.
+    local repo git_dir
+    repo=$(git rev-parse --is-inside-work-tree --git-dir 2>/dev/null) || return 1
+    [[ "$repo" == true$'\n'* ]] || return 1
+    git_dir="${repo#*$'\n'}"
 
     # Define colors here, wrapped for PS1 compatibility
     local c_reset='\[\e[0m\]'
@@ -50,12 +51,7 @@ _private_prompt_git_info() {
     local c_cyan='\[\e[36m\]'
     local c_magenta='\[\e[35m\]'
 
-    local branch_name
-    branch_name=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo '(unknown)')
-
     # --- Git Action Status (Merge / Rebase / Cherry-pick) ---
-    local git_dir
-    git_dir=$(git rev-parse --git-dir 2>/dev/null)
     local git_action=''
     if [ -f "$git_dir/MERGE_HEAD" ]; then
         git_action="${c_bold_red}|MERGE${c_reset}"
@@ -65,37 +61,39 @@ _private_prompt_git_info() {
         git_action="${c_bold_red}|CHERRY-PICK${c_reset}"
     fi
 
-    # --- File Status (Individually Colored) ---
-    local file_status=''
-    if ! git diff --quiet --ignore-submodules --cached; then file_status+="${c_green}+${c_reset}"; fi
-    if ! git diff-files --quiet --ignore-submodules --; then file_status+="${c_yellow}*${c_reset}"; fi
-    if [ -n "$(git ls-files --others --exclude-standard)" ]; then file_status+="${c_red}?${c_reset}"; fi
+    # Keep the headers and one example of each status. Reading every path in
+    # Bash makes the prompt slow in a large, dirty work tree.
+    local line oid='' branch_name='' remote_status='' stash_status=''
+    local staged='' unstaged='' untracked=''
+    while IFS= read -r line; do
+        case "$line" in
+            '# branch.oid '*) oid=${line##* } ;;
+            '# branch.head '*) branch_name=${line##* } ;;
+            '# branch.ab +0 -0') ;;
+            '# branch.ab +0 -'*) remote_status="${c_red}<${c_reset}" ;;
+            '# branch.ab '*" -0") remote_status="${c_green}>${c_reset}" ;;
+            '# branch.ab '*) remote_status="${c_bold_red}<>${c_reset}" ;;
+            '# stash '*) stash_status="${c_magenta}\$${c_reset}" ;;
+            [12u]' '*)
+                # The two status letters describe the index and work tree.
+                if [[ ${line:2:1} != . ]]; then staged="${c_green}+${c_reset}"; fi
+                if [[ ${line:3:1} != . ]]; then unstaged="${c_yellow}*${c_reset}"; fi
+                ;;
+            '? '*) untracked="${c_red}?${c_reset}" ;;
+        esac
+    done < <(
+        git --no-optional-locks status --porcelain=v2 --branch --show-stash \
+            --untracked-files=normal --ignore-submodules=all 2>/dev/null |
+            LC_ALL=C awk '
+                $1 == "#" { print }
+                $1 == "?" && !untracked++ { print "? " }
+                $1 ~ /^[12u]$/ && !seen[$2]++ { print $1, $2 }
+            '
+    )
 
-    # --- Stash Status ---
-    local stash_status=''
-    if [ -n "$(git stash list | head -n 1)" ]; then
-        stash_status="${c_magenta}\$${c_reset}"
-    fi
-
-    # --- Branch Status vs. Remote ---
-    local remote_status=''
-    if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then
-        local remote_counts
-        remote_counts=$(git rev-list --left-right --count @{u}...HEAD)
-        local behind ahead
-        behind=$(echo "$remote_counts" | awk '{print $1}')
-        ahead=$(echo "$remote_counts" | awk '{print $2}')
-
-        if [ "$behind" -gt 0 ] && [ "$ahead" -gt 0 ]; then
-            remote_status="${c_bold_red}<>${c_reset}"
-        elif [ "$behind" -gt 0 ]; then
-            remote_status="${c_red}<${c_reset}"
-        elif [ "$ahead" -gt 0 ]; then
-            remote_status="${c_green}>${c_reset}"
-        fi
-    fi
-    
-    local final_status="${remote_status}${stash_status}${file_status}"
+    [[ -n "$branch_name" ]] || return 1
+    if [[ "$branch_name" == "(detached)" ]]; then branch_name=${oid:0:7}; fi
+    local final_status="${remote_status}${stash_status}${staged}${unstaged}${untracked}"
 
     if [ -n "$final_status" ]; then
         echo " on ${c_cyan}${branch_name}${c_reset}${git_action} ${final_status}"
@@ -112,11 +110,6 @@ _private_prompt_git_info() {
 _private_build_prompt() {
     local last_exit_code="$?"
     local prompt_symbol
-
-    # Show colored status of previous command (if cmdcolor.sh is loaded).
-    if declare -F _dotfiles_cmd_status >/dev/null 2>&1; then
-        _dotfiles_cmd_status "$last_exit_code"
-    fi
 
     # ANSI color escape sequences.
     local c_reset='\[\e[0m\]'

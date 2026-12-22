@@ -37,31 +37,65 @@ _log_error() {
 main() {
     _log_info "Starting Dotfiles uninstallation..."
 
+    local LC_ALL=C
+    local dotfile target_link source_file state suffix backup candidate restore_dir
     for dotfile in "${C_DOTFILES_TO_UNLINK[@]}"; do
-        local target_link="$HOME/.$dotfile"
-        local source_file="$C_DOTFILES_DIR/root/$dotfile"
+        target_link="$HOME/.$dotfile"
+        source_file="$C_DOTFILES_DIR/root/$dotfile"
+        state="$C_BACKUP_DIR/.$dotfile.active"
 
-        # Remove the symlink if it points to our dotfiles repo.
-        if [ -L "$target_link" ] && [ "$(readlink "$target_link")" = "$source_file" ]; then
-            _log_info "Removing symlink '$target_link'..."
-            rm "$target_link"
-        else
+        if [[ ! -L "$target_link" || $(readlink "$target_link") != "$source_file" ]]; then
             _log_warn "Symlink for '$dotfile' does not exist or points elsewhere. Skipping."
+            continue
         fi
 
-        # Restore the latest backup if one exists.
-        if [ -d "$C_BACKUP_DIR" ]; then
-            local latest_backup
-            latest_backup=$(find "$C_BACKUP_DIR" -name ".$dotfile.backup.*" -print0 | xargs -0 --no-run-if-empty ls -t 2>/dev/null | head -n 1)
-
-            if [ -f "$latest_backup" ]; then
-                _log_info "Restoring backup for '$dotfile' from '$latest_backup'..."
-                cp "$latest_backup" "$target_link"
-            else
-                _log_warn "No backup found for '$dotfile' in '$C_BACKUP_DIR'. Cannot restore."
+        backup=""
+        if [[ -f "$state" ]]; then
+            IFS= read -r suffix < "$state"
+            if [[ -n "$suffix" ]]; then
+                backup="$C_BACKUP_DIR/.$dotfile.backup.$suffix"
+                if [[ "$suffix" == */* || ( ! -f "$backup" && ! -L "$backup" ) ]]; then
+                    _log_error "Missing or invalid backup for '$dotfile'. Keeping the current link."
+                    return 1
+                fi
             fi
+        else
+            # Legacy backups sort by the timestamp in their name, not file mtime.
+            for candidate in "$C_BACKUP_DIR/.$dotfile.backup."*; do
+                if [[ ( -f "$candidate" || -L "$candidate" ) && "$candidate" > "$backup" ]]; then
+                    backup="$candidate"
+                fi
+            done
         fi
+
+        if [[ -n "$backup" ]]; then
+            _log_info "Restoring '$target_link' from '$backup'..."
+            # Prepare the original beside the link so a failed copy leaves
+            # the managed path intact. Preserve symlinks without following them.
+            restore_dir=$(mktemp -d "$HOME/.dotfiles-restore.XXXXXXXX")
+            if ! cp -RPp "$backup" "$restore_dir/original" ||
+               ! mv "$restore_dir/original" "$target_link"; then
+                _log_error "Could not restore '$target_link'. Backup retained at '$backup'."
+                if [[ -f "$restore_dir/original" || -L "$restore_dir/original" ]]; then
+                    rm "$restore_dir/original"
+                fi
+                rmdir "$restore_dir"
+                return 1
+            fi
+            rmdir "$restore_dir"
+        else
+            rm "$target_link"
+        fi
+        if [[ -f "$state" ]]; then rm "$state"; fi
     done
+
+    local marker="$C_BACKUP_DIR/.hushlogin.created"
+    if [[ -f "$marker" && ! -L "$marker" ]]; then
+        if [[ ! -L "$HOME/.hushlogin" && ! -s "$HOME/.hushlogin" && "$HOME/.hushlogin" -ef "$marker" ]]; then
+            rm "$HOME/.hushlogin"
+        fi
+        rm "$marker"
+    fi
 
     _log_info "Dotfiles uninstallation complete."
     _log_info "The repository at '$C_DOTFILES_DIR' and backups at '$C_BACKUP_DIR' have NOT been removed."
